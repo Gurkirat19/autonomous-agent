@@ -1,0 +1,6 @@
+.env
+.venv
+workspace
+ui/node_modules
+__pycache__
+.git
