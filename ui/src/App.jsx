@@ -1,4 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import Aurora from './components/reactbits/Backgrounds/Aurora/Aurora.jsx';
+import BlurText from './components/reactbits/TextAnimations/BlurText/BlurText.jsx';
+import StarBorder from './components/reactbits/Animations/StarBorder/StarBorder.jsx';
 import ShinyText from './components/reactbits/TextAnimations/ShinyText/ShinyText.jsx';
 import SpotlightCard from './components/reactbits/Components/SpotlightCard/SpotlightCard.jsx';
 import Markdown from './Markdown.jsx';
@@ -9,6 +12,12 @@ const SUGGESTIONS = [
   'Write a Python module that parses ISO-8601 durations, with tests, and make them pass',
   'Find the latest stable Python version and summarize what is new in notes.md'
 ];
+const PALETTES = {
+  ember: { stops: ['#b0652c', '#4a3f2c', '#b0652c'], accent: '#e0a56a' },
+  forest: { stops: ['#2f7a58', '#1f3f4d', '#2f7a58'], accent: '#7fc4a0' },
+  indigo: { stops: ['#4a3fd0', '#1b7f95', '#4a3fd0'], accent: '#9aa5ff' },
+  rose: { stops: ['#a63d63', '#41305f', '#a63d63'], accent: '#e59ab4' }
+};
 const clip = (s, n) => (s.length > n ? s.slice(0, n) + '…' : s);
 const fmt = s => `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
 
@@ -26,7 +35,13 @@ export default function App() {
   const [provider, setProvider] = useState('');
   const [customModel, setCustomModel] = useState('');
   const [elapsed, setElapsed] = useState(0);
+  const [status, setStatus] = useState('');
   const t0 = useRef(0);
+  const [palette, setPalette] = useState(() => {
+    try { return localStorage.getItem('palette') in PALETTES ? localStorage.getItem('palette') : 'ember'; } catch { return 'ember'; }
+  });
+  const pal = PALETTES[palette];
+  const pick = name => { setPalette(name); try { localStorage.setItem('palette', name); } catch {} };
 
   useEffect(() => {
     fetch('/api/providers').then(r => r.json()).then(ps => {
@@ -44,7 +59,7 @@ export default function App() {
   const current = providers.find(p => p.name === provider);
 
   async function run() {
-    setItems([]); setFiles([]); setOpen(null); setError(''); setModel('');
+    setItems([]); setFiles([]); setOpen(null); setError(''); setModel(''); setStatus('');
     setRunning(true); setStarted(true); setElapsed(0); t0.current = Date.now();
     const r = await fetch('/api/run', {
       method: 'POST',
@@ -63,6 +78,7 @@ export default function App() {
     es.onmessage = e => {
       const d = JSON.parse(e.data);
       if (d.kind === 'model') setModel(d.text);
+      else if (d.kind === 'status') setStatus(d.text);
       else if (d.kind === 'fatal') setError(d.error);
       else if (KINDS.includes(d.kind)) setItems(xs => [...xs, d]);
     };
@@ -73,6 +89,7 @@ export default function App() {
     };
     es.addEventListener('end', async () => {
       es.close();
+      setElapsed(Math.round((Date.now() - t0.current) / 1000));
       setRunning(false);
       setFiles(await (await fetch('/api/files')).json());
     });
@@ -81,7 +98,11 @@ export default function App() {
   const stop = () => fetch('/api/stop', { method: 'POST' }).catch(() => {});
 
   async function view(path) {
-    setOpen(await (await fetch('/api/file?path=' + encodeURIComponent(path))).json());
+    try {
+      setOpen(await (await fetch('/api/file?path=' + encodeURIComponent(path))).json());
+    } catch {
+      setError('Could not open ' + path);
+    }
   }
 
   const { rows, plan, done } = useMemo(() => {
@@ -101,7 +122,7 @@ export default function App() {
   const stepCount = rows.filter(r => r.type === 'step').length;
 
   const form = (
-    <div className="card form">
+    <SpotlightCard className="form" spotlightColor="rgba(255,255,255,0.14)" intensity={0.07} flare={false}>
       <textarea
         value={goal}
         onChange={e => setGoal(e.target.value)}
@@ -129,16 +150,25 @@ export default function App() {
         </label>
         {running
           ? <button className="run stop" onClick={stop}>Stop</button>
-          : <button className="run" onClick={run} disabled={!goal.trim()}>Run</button>}
+          : <StarBorder as="button" className="run-star" onClick={run} disabled={!goal.trim()} radius={8} color={pal.accent}>Run</StarBorder>}
       </div>
-    </div>
+    </SpotlightCard>
   );
 
   return (
+    <>
+    <div className={'bg' + (started ? ' dim' : '')}>
+      <Aurora key={palette} colorStops={pal.stops} amplitude={1.0} blend={0.55} speed={0.5} />
+    </div>
     <div className="app">
       <header>
         <span className="brand">Agent</span>
         <div className="meta">
+          <div className="palette" role="group" aria-label="Colour theme">
+            {Object.entries(PALETTES).map(([name, p]) => (
+              <button key={name} title={name} className={name === palette ? 'on' : ''} style={{ background: p.accent }} onClick={() => pick(name)} />
+            ))}
+          </div>
           {started && <span className={'pill' + (running ? ' live' : '')}>
             {running ? `running · ${fmt(elapsed)} · ${stepCount} steps` : done ? (done.success ? 'finished' : 'incomplete') : 'stopped'}
           </span>}
@@ -148,7 +178,8 @@ export default function App() {
 
       {!started ? (
         <main className="start">
-          <h1>What should it work on?</h1>
+          <BlurText text="Give it a goal. It handles the rest." delay={110} animateBy="words" trigger="load" className="hero-title" />
+          <p className="sub">An autonomous agent that plans, acts, reflects and checks its own work.</p>
           {form}
           {error && <p className="err">{error}</p>}
           <ul className="try">
@@ -161,10 +192,10 @@ export default function App() {
             {form}
             {error && <p className="err">{error}</p>}
             <ol className="timeline">
-              {rows.map((r, i) => <Row key={i} r={r} last={i === rows.length - 1} running={running} />)}
+              {rows.map((r, i) => <Row key={i} r={r} last={i === rows.length - 1} running={running} done={done} />)}
             </ol>
             {running && (
-              <p className="working"><ShinyText text="Working" color="#807d74" shineColor="#f0ede6" speed={2.4} /></p>
+              <p className="working"><ShinyText text={status || 'Working'} color="#807d74" shineColor="#f0ede6" speed={2.4} /></p>
             )}
           </section>
 
@@ -198,18 +229,21 @@ export default function App() {
         </main>
       )}
     </div>
+    </>
   );
 }
 
-function Row({ r, last, running }) {
+function Row({ r, last, running, done }) {
   const [open, setOpen] = useState(false);
   if (r.type === 'note') {
     if (r.kind === 'reflect') return <li className="note"><span className="tag">Reflection</span><Markdown text={r.text} /></li>;
     if (r.kind === 'review') return <li className={'note ' + (r.accepted ? 'good' : 'bad')}><span className="tag">Review · {r.accepted ? 'accepted' : 'rejected'}</span>{r.reason}</li>;
     if (r.kind === 'compact') return <li className="note"><span className="tag">Context compacted</span></li>;
+    if (/^invalid response/.test(r.error)) return <li className="note"><span className="tag">Retrying</span>The model's reply was not valid JSON, so the agent asked again.</li>;
     return <li className="note bad"><span className="tag">Error</span>{r.error}</li>;
   }
-  const state = !r.obs ? (running && last ? 'pending' : 'idle') : r.obs.ok ? 'ok' : 'fail';
+  const state = r.action === 'finish' && done ? (done.success ? 'ok' : 'fail')
+    : !r.obs ? (running && last ? 'pending' : 'idle') : r.obs.ok ? 'ok' : 'fail';
   return (
     <li className={'step ' + state}>
       <button className="head" onClick={() => setOpen(!open)} aria-expanded={open}>
