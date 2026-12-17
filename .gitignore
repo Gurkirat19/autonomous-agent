@@ -1,20 +1,6 @@
-# secrets
 .env
-
-# Python
-.venv/
 __pycache__/
-*.pyc
 .pytest_cache/
-
-# agent output (created at runtime)
 workspace/
-
-# frontend dependencies (the built UI in ui/dist IS committed)
+.venv/
 ui/node_modules/
-
-# editors / OS
-.vscode/
-.idea/
-.DS_Store
-Thumbs.db

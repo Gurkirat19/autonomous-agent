@@ -2,7 +2,7 @@
 
 You give it a goal in plain English and it works on it by itself: it makes a plan, picks a tool, looks at what came back, and keeps going until it thinks the job is done. No fixed steps and no canned answers; the model decides every move.
 
-I wrote the loop, tools and UI myself without an agent framework (no LangChain, CrewAI, etc.). The only third-party UI code is two small components from [React Bits](https://github.com/DavidHDev/react-bits), kept in `ui/src/components/reactbits/` with their license.
+I wrote the loop, tools and UI myself without an agent framework (no LangChain, CrewAI, etc.). The only third-party UI code is five small components from [React Bits](https://github.com/DavidHDev/react-bits) (`Aurora`, `BlurText`, `StarBorder`, `SpotlightCard`, `ShinyText`), kept in `ui/src/components/reactbits/` with their license. The colored dots in the top right switch the background theme (ember, forest, indigo, rose); the choice is remembered in the browser.
 
 ## How it works
 
@@ -69,7 +69,8 @@ The tests use a scripted fake model to check the loop, the tools, the server and
 
 ## Known limits
 
-- `run_python` runs in a subprocess with a timeout and without your API keys, but it is not a real sandbox. Run untrusted goals inside Docker or a VM.
+- `run_python` runs in a subprocess with a timeout and without your API keys in its environment, but it is not a real sandbox: code it runs can still read files on your machine, including `.env`. Run untrusted goals inside Docker (the image does not contain `.env`) or a VM.
+- Free API tiers have rate limits. The agent waits and retries when a provider says how long (up to about 90 seconds); beyond that it stops and tells you.
 - Web search scrapes DuckDuckGo, which sometimes blocks automated requests. When that happens the agent is told, and can fall back to `fetch_url`.
 - Results depend on the model. Small models need more steps and sometimes need a nudge.
 - One run at a time.
