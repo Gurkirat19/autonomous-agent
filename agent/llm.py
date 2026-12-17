@@ -5,6 +5,7 @@ Providers retire models fairly often, so if no model is chosen we ask the provid
 available and take the first candidate that exists.
 """
 import os
+import re
 import time
 
 PROVIDERS = {
@@ -17,7 +18,23 @@ PROVIDERS = {
     "anthropic": (["ANTHROPIC_API_KEY"], ["claude-sonnet-5-5"], None),
     "openai": (["OPENAI_API_KEY"], ["gpt-4o"], None),
 }
-NOT_FOUND_HINTS = ("404", "not found", "does not exist", "no access", "decommissioned", "deprecated")
+JSON_FAIL_HINTS = ("response_format", "failed to validate json", "json_validate_failed", "failed_generation")
+NOT_FOUND_HINTS = ("error code: 404", "not found", "does not exist", "no access", "decommissioned", "deprecated")
+AUTH_HINTS = ("error code: 401", "error code: 403", "invalid api key", "invalid_api_key", "incorrect api key",
+              "api key not valid", "unauthorized")
+RATE_HINTS = ("error code: 429", "rate limit", "rate_limit", "quota", "resource_exhausted")
+CLIENT_TIMEOUT = 120  # seconds; the SDK default is 10 minutes
+
+
+def retry_delay(text):
+    """Seconds to wait before retrying a rate-limited call, read from 'try again in 6m18s' style hints."""
+    m = re.search(r"try again in ([0-9hms.\s]+)", text)
+    if not m:
+        return 15
+    secs = 0.0
+    for val, unit in re.findall(r"(\d+(?:\.\d+)?)(ms|h|m|s)", m.group(1)):
+        secs += float(val) * {"ms": 0.001, "s": 1, "m": 60, "h": 3600}[unit]
+    return max(secs + 1, 2) if secs else 15
 
 
 def _key(provider):
@@ -48,13 +65,22 @@ class LLM:
         self._candidates = [chosen] if chosen else list(candidates)
         self._resolved = bool(chosen)
         self._json_ok = True
+        self._json_fails = 0
         self.model = self._candidates[0]
+        self.on_wait = None  # optional callback(seconds), used to tell the UI we're waiting on a rate limit
+        # max_retries=0: retries are handled in complete() so waits and limits stay under our control
         if self.provider == "anthropic":
-            import anthropic
-            self._client = anthropic.Anthropic(api_key=api_key)
+            try:
+                import anthropic
+            except ImportError:
+                raise RuntimeError("The anthropic package is missing. Run: python -m pip install anthropic") from None
+            self._client = anthropic.Anthropic(api_key=api_key, timeout=CLIENT_TIMEOUT, max_retries=0)
         else:
-            import openai
-            self._client = openai.OpenAI(api_key=api_key, base_url=base_url)
+            try:
+                import openai
+            except ImportError:
+                raise RuntimeError("The openai package is missing. Run: python -m pip install -r requirements.txt") from None
+            self._client = openai.OpenAI(api_key=api_key, base_url=base_url, timeout=CLIENT_TIMEOUT, max_retries=0)
 
     @staticmethod
     def _detect():
@@ -86,19 +112,40 @@ class LLM:
 
     def complete(self, system, messages, max_tokens=1500, json_mode=False):
         self.ensure_model()
+        use_json = json_mode and self._json_ok
         last = None
-        for attempt in range(3):
+        for attempt in range(6):
             try:
-                return self._call(system, messages, max_tokens, json_mode and self._json_ok)
+                return self._call(system, messages, max_tokens, use_json)
             except Exception as e:
                 last = e
-                if json_mode and self._json_ok and "response_format" in str(e).lower():
-                    self._json_ok = False  # provider/model rejects JSON mode: retry without it
+                text = str(e).lower()
+                if use_json and any(h in text for h in JSON_FAIL_HINTS):
+                    # JSON mode failed (unsupported, or the model produced invalid JSON): retry this call
+                    # without it, and stop using it after repeated failures.
+                    self._json_fails += 1
+                    if self._json_fails >= 2 or "response_format" in text:
+                        self._json_ok = False
+                    use_json = False
                     continue
-                if any(h in str(e).lower() for h in NOT_FOUND_HINTS):
+                if any(h in text for h in AUTH_HINTS):
+                    raise RuntimeError(f"The {self.provider} API key was rejected. Check it in .env. ({e})") from e
+                if any(h in text for h in NOT_FOUND_HINTS):
                     raise RuntimeError(self._not_found_message(e)) from e
-                time.sleep(2 ** attempt)
-        raise RuntimeError(f"LLM call failed after 3 attempts: {last}")
+                rate_limited = any(h in text for h in RATE_HINTS)
+                if rate_limited:
+                    wait = retry_delay(text)
+                    if wait > 90:
+                        raise RuntimeError(f"{self.provider} rate limit reached (resets in about {round(wait / 60)} min). "
+                                           f"Wait, or switch provider. ({e})") from e
+                elif attempt >= 2:
+                    break  # other errors get 3 tries
+                else:
+                    wait = 2 ** attempt
+                if self.on_wait and wait >= 3:
+                    self.on_wait(round(wait))
+                time.sleep(wait)
+        raise RuntimeError(f"LLM call failed after {attempt + 1} attempts: {last}")
 
     def _not_found_message(self, err):
         msg = f"Model '{self.model}' is not available for {self.provider}: {err}"

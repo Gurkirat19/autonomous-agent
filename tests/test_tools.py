@@ -72,3 +72,9 @@ def test_search_result_parsers(tb):
             '<tr><td class="result-snippet">Snippet B</td></tr></table>')
     out = tb._parse_ddg_lite(BeautifulSoup(lite, "html.parser"), 5)
     assert "https://example.org/b" in out[0] and out[0].endswith("Snippet B")
+
+
+def test_agent_cannot_touch_its_own_bookkeeping_folder(tb):
+    assert not tb.call("write_file", {"path": ".agent/notes.json", "content": "[]"})[1]
+    assert not tb.call("read_file", {"path": ".agent/notes.json"})[1]
+    assert not tb.call("run_python", {"path": ".agent/notes.json"})[1]

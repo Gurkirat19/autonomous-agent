@@ -59,6 +59,13 @@ class Toolbox:
         except Exception as e:
             return f"ERROR: {type(e).__name__}: {e}", False
 
+    def _user_path(self, path):
+        """Like _safe, but also keeps the agent out of its own bookkeeping folder (.agent)."""
+        p = self._safe(path)
+        if ".agent" in p.relative_to(self.workspace).parts:
+            raise ToolError("that folder is reserved")
+        return p
+
     def _safe(self, path):
         p = (self.workspace / path).resolve()
         if p != self.workspace and self.workspace not in p.parents:
@@ -137,14 +144,14 @@ class Toolbox:
 
     @tool("path", "Read a text file from the workspace.")
     def tool_read_file(self, path):
-        p = self._safe(path)
+        p = self._user_path(path)
         if not p.is_file():
             raise ToolError(f"{path} is not a file")
         return p.read_text(encoding="utf-8", errors="replace")
 
     @tool("path, content", "Create or overwrite a file in the workspace.")
     def tool_write_file(self, path, content):
-        p = self._safe(path)
+        p = self._user_path(path)
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(content, encoding="utf-8")
         return f"wrote {len(content)} chars to {path}"
@@ -157,7 +164,7 @@ class Toolbox:
         scratch = self.workspace / ".agent" / "scratch"
         scratch.mkdir(parents=True, exist_ok=True)
         if path is not None:
-            script = self._safe(path)
+            script = self._user_path(path)
             if not script.is_file():
                 raise ToolError(f"{path} is not a file")
             temp = False

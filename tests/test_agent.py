@@ -97,3 +97,17 @@ def test_cancel_stops_the_run(tmp_path):
     ag.on_event = lambda kind, d: ag.cancel() if kind == "observation" else None
     r = ag.run("g")
     assert not r.success and "Stopped" in r.answer
+
+
+def test_parse_action_accepts_raw_newlines_in_strings():
+    raw = '{"thought": "t", "action": "write_file", "args": {"path": "a.py", "content": "def f():\n    return 1\n"}}'
+    raw = raw.replace("\\n", "\n")  # make the newlines literal, as models often emit them
+    assert parse_action(raw)["args"]["content"].startswith("def f():")
+
+
+def test_status_pings_reach_ui_but_not_the_log(tmp_path):
+    seen = []
+    llm = Scripted(["plan", act("list_files"), act("finish", answer="ok"), ACCEPT])
+    r = Agent(llm, tmp_path, on_event=lambda k, d: seen.append(k)).run("g")
+    assert "status" in seen
+    assert "status" not in open(r.log_path, encoding="utf-8").read()

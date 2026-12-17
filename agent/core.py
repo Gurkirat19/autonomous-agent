@@ -26,6 +26,7 @@ Rules:
 - Never repeat a failed action unchanged; change the approach.
 - Only claim what your observations support. Cite URLs for web facts.
 - Save deliverables as workspace files, then reference them in `answer`.
+- Inside the JSON, escape newlines as \n and quotes as \" (especially when writing code into `content`).
 - Be economical: you have a limited step budget."""
 
 PLANNER = """You are the planning module of an autonomous agent. Given a goal, produce a short plan in plain text:
@@ -47,7 +48,7 @@ KEEP_TURNS = 4
 
 def extract_json(text):
     """Return the first decodable JSON object found in text."""
-    dec = json.JSONDecoder()
+    dec = json.JSONDecoder(strict=False)  # tolerate raw newlines/tabs inside strings (common in code)
     for i, ch in enumerate(text):
         if ch == "{":
             try:
@@ -98,6 +99,7 @@ class Agent:
         self.tools = Toolbox(self.workspace, self.mem)
         self._log = None
         self._cancel = threading.Event()
+        self.llm.on_wait = lambda s: self._emit("status", text=f"Rate limited, waiting {s}s")
 
     def cancel(self):
         """Ask a running agent to stop after its current step."""
@@ -117,6 +119,7 @@ class Agent:
     def _run(self, goal, log_path):
         self.mem.reset(goal)
         self._emit("goal", goal=goal)
+        self._emit("status", text="Planning")
         notes = "\n".join(f"- {n}" for n in self.mem.notes) or "(none)"
         self.mem.plan = self._ask(PLANNER, f"GOAL:\n{goal}\n\nTools:\n{self.tools.describe()}\n\nSaved notes:\n{notes}")
         self._emit("plan", plan=self.mem.plan)
@@ -129,7 +132,8 @@ class Agent:
             if self._cancel.is_set():
                 return self._done(False, "Stopped by user.", step - 1, log_path)
             self._compact_if_needed()
-            raw = self.llm.complete(system, self.mem.messages(), json_mode=True)
+            self._emit("status", text="Thinking")
+            raw = self.llm.complete(system, self.mem.messages(), max_tokens=4000, json_mode=True)
             try:
                 act = parse_action(raw)
             except ValueError as e:
@@ -157,6 +161,7 @@ class Agent:
                         continue
                 return self._done(success, answer, step, log_path)
 
+            self._emit("status", text=f"Running {name}")
             obs, ok = self.tools.call(name, args)
             fail_streak = 0 if ok else fail_streak + 1
 
@@ -170,6 +175,7 @@ class Agent:
                 obs += "\n[system] 2 steps left. Wrap up and call finish with what you have."
 
             if step % self.reflect_every == 0 or fail_streak >= 2:
+                self._emit("status", text="Reflecting")
                 reflection = self._ask(REFLECTOR, self._context_for_review(extra=obs))
                 obs += f"\n\n[reflection] {reflection}"
                 self._emit("reflect", text=reflection)
@@ -200,6 +206,7 @@ class Agent:
         return "\n".join(lines)
 
     def _review(self, answer):
+        self._emit("status", text="Reviewing the answer")
         prompt = self._context_for_review() + f"\n\nFINAL ANSWER:\n{clip(answer, 2500)}"
         try:
             verdict = extract_json(self._ask(REVIEWER, prompt, 400))
@@ -213,6 +220,7 @@ class Agent:
         old, keep = self.mem.turns[:-KEEP_TURNS], self.mem.turns[-KEEP_TURNS:]
         body = "\n".join(f"> {clip(a, 500)}\n  -> {clip(o, 800)}" for a, o in old)
         prior = f"PREVIOUS SUMMARY:\n{self.mem.summary}\n\n" if self.mem.summary else ""
+        self._emit("status", text="Summarizing earlier steps")
         self.mem.summary = self._ask(SUMMARIZER, f"{prior}STEPS TO COMPRESS:\n{body}", 700)
         self.mem.turns = keep
         self._emit("compact", summary=self.mem.summary)
@@ -222,7 +230,7 @@ class Agent:
         return Result(success, answer, steps, log_path)
 
     def _emit(self, kind, **data):
-        if self._log:
+        if self._log and kind != "status":  # status pings are for the UI only
             self._log.write(json.dumps({"t": time.time(), "kind": kind, **data}, ensure_ascii=False) + "\n")
             self._log.flush()
         if self.on_event:

@@ -1,0 +1,8 @@
+# Exact versions the project was tested with (Python 3.12).
+# Use this if you want a reproducible install: pip install -r requirements-lock.txt
+openai==3.71.0
+requests==2.34.2
+beautifulsoup4==4.15.0
+python-dotenv==1.2.4
+fastapi==0.168.1
+uvicorn==0.57.0

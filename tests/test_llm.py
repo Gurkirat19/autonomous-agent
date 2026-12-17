@@ -86,3 +86,81 @@ def test_json_mode_falls_back_when_rejected(monkeypatch):
     monkeypatch.setattr(llm, "_call", fake)
     assert llm.complete("s", [{"role": "user", "content": "x"}], json_mode=True) == "ok"
     assert seen == [True, False]
+
+
+def test_invalid_json_from_provider_falls_back_then_disables(monkeypatch):
+    monkeypatch.setenv("GROQ_API_KEY", "k")
+    llm = LLM("groq", "m")
+    calls = []
+
+    def fake(system, messages, max_tokens, json_mode=False):
+        calls.append(json_mode)
+        if json_mode:
+            raise Exception("Error code: 400 - Failed to validate JSON. See 'failed_generation'")
+        return "ok"
+    monkeypatch.setattr(llm, "_call", fake)
+    msg = [{"role": "user", "content": "x"}]
+    assert llm.complete("s", msg, json_mode=True) == "ok"
+    assert calls == [True, False] and llm._json_ok       # one failure: still allowed next time
+    assert llm.complete("s", msg, json_mode=True) == "ok"
+    assert calls == [True, False, True, False] and not llm._json_ok  # second failure: switched off
+    assert llm.complete("s", msg, json_mode=True) == "ok" and calls[-1] is False
+
+
+def test_rate_limit_waits_then_retries(monkeypatch):
+    import agent.llm as mod
+    monkeypatch.setenv("GROQ_API_KEY", "k")
+    llm = LLM("groq", "m")
+    sleeps, waits, n = [], [], {"calls": 0}
+    monkeypatch.setattr(mod.time, "sleep", sleeps.append)
+    llm.on_wait = waits.append
+
+    def fake(system, messages, max_tokens, json_mode=False):
+        n["calls"] += 1
+        if n["calls"] <= 2:
+            raise Exception("Error code: 429 - Rate limit reached. Please try again in 6.5s. Requested 4015 tokens")
+        return "ok"
+    monkeypatch.setattr(llm, "_call", fake)
+    assert llm.complete("s", [{"role": "user", "content": "x"}]) == "ok"
+    assert n["calls"] == 3 and sleeps == [7.5, 7.5] and waits == [8, 8]
+
+
+def test_long_rate_limit_stops_with_clear_message(monkeypatch):
+    monkeypatch.setenv("GROQ_API_KEY", "k")
+    llm = LLM("groq", "m")
+    monkeypatch.setattr(llm, "_call", lambda *a, **k: (_ for _ in ()).throw(
+        Exception("Error code: 429 - Please try again in 18m30s")))
+    with pytest.raises(RuntimeError, match="rate limit reached"):
+        llm.complete("s", [{"role": "user", "content": "x"}])
+
+
+def test_bad_key_fails_fast_without_retries(monkeypatch):
+    monkeypatch.setenv("GROQ_API_KEY", "k")
+    llm = LLM("groq", "m")
+    n = {"calls": 0}
+
+    def fake(*a, **k):
+        n["calls"] += 1
+        raise Exception("Error code: 401 - Invalid API Key")
+    monkeypatch.setattr(llm, "_call", fake)
+    with pytest.raises(RuntimeError, match="API key was rejected"):
+        llm.complete("s", [{"role": "user", "content": "x"}])
+    assert n["calls"] == 1
+
+
+def test_token_counts_containing_404_are_not_model_errors(monkeypatch):
+    import agent.llm as mod
+    monkeypatch.setenv("GROQ_API_KEY", "k")
+    llm = LLM("groq", "m")
+    monkeypatch.setattr(mod.time, "sleep", lambda s: None)
+    monkeypatch.setattr(llm, "_call", lambda *a, **k: (_ for _ in ()).throw(Exception("server busy, used 4040 tokens")))
+    with pytest.raises(RuntimeError, match="failed after 3 attempts"):
+        llm.complete("s", [{"role": "user", "content": "x"}])
+
+
+def test_missing_package_message(monkeypatch):
+    import sys
+    monkeypatch.setenv("GROQ_API_KEY", "k")
+    monkeypatch.setitem(sys.modules, "openai", None)
+    with pytest.raises(RuntimeError, match="pip install"):
+        LLM("groq")
